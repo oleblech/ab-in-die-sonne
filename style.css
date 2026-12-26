@@ -70,3 +70,4 @@ figure{margin:0}.dchart{width:100%;display:block}.dchart text{font-size:10.5px;f
 .maplibregl-popup-content{font:15px/1.4 "Figtree Variable",system-ui,sans-serif;color:var(--ink);border-radius:var(--r);padding:12px 30px 12px 14px}.maplibregl-popup-content small{display:block;color:var(--mute)}.maplibregl-popup-content p{margin-top:4px}.maplibregl-popup-close-button{width:30px;height:30px;font-size:18px}
 .maplibregl-popup{z-index:10}
 .pivot{position:absolute;left:50%;top:50%;width:22px;height:22px;margin:-11px;border:3px solid #fff;border-radius:50%;background:#274b8f;box-shadow:0 1px 5px #1c253388;pointer-events:none;z-index:6}
+.car{color:var(--mute);display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;font-size:.92rem}.car input{flex:none;width:3.3rem;padding:7px 6px;text-align:right;font-size:16px}.car label{white-space:nowrap}

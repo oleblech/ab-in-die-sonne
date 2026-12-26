@@ -14,7 +14,9 @@ const clock = (min) => `${Math.floor(min / 60)}:${String(Math.round(min) % 60).p
 const mins = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const S = { start: load('start'), day: 0, picked: false, hour: 12, sel: null, all: false, filter: null, wx: null, grid: null, drive: {}, d3: true, alps: true };
+// Startwerte: Durchschnitt Benziner (KBA) und Super E10 (ADAC, 23.12.2026), in der App änderbar
+const CAR = { l: 7.7, p: 1.82 };
+const S = { start: load('start'), day: 0, picked: false, hour: 12, sel: null, all: false, filter: null, wx: null, grid: null, drive: {}, km: {}, car: load('car') || CAR, d3: true, alps: true };
 let loadNo = 0;
 
 function load(k) { try { return JSON.parse(localStorage.getItem('sonne.' + k)); } catch { return null; } }
@@ -82,8 +84,9 @@ const tempAt = (s, day, hour) => avg(s.map((m) => m.t[day * 24 + hour]));
 
 async function fetchDrive(start) {
   const pts = [[start.lon.toFixed(3), start.lat.toFixed(3)], ...PLACES.map((p) => [p.park[1], p.park[0]])];
-  const d = await getJSON(`https://router.project-osrm.org/table/v1/driving/${pts.map((p) => p.join(',')).join(';')}?sources=0&annotations=duration`, 2);
-  return Object.fromEntries(PLACES.map((p, i) => [p.id, d.durations[0][i + 1] == null ? null : Math.round(d.durations[0][i + 1] / 60)]));
+  const d = await getJSON(`https://router.project-osrm.org/table/v1/driving/${pts.map((p) => p.join(',')).join(';')}?sources=0&annotations=duration,distance`, 2);
+  const pick = (row, div) => Object.fromEntries(PLACES.map((p, i) => [p.id, row?.[i + 1] == null ? null : Math.round(row[i + 1] / div)]));
+  return { min: pick(d.durations[0], 60), km: pick(d.distances?.[0], 1000) };
 }
 
 // Sonnenschein als Gitter über die Region, für die Karte
@@ -187,7 +190,7 @@ function render() {
   renderVerdict(E, all); renderDetails(E); renderPins(E); renderTime();
 }
 
-const pickCard = (r, label) => `<button class="pick" data-pick="${r.p.id}"><span class="lab">${label}</span><span class="nm">${sunIcon}<b>${r.p.name}</b><b class="hh">${de(r.sun)} h</b></span><span class="sub">${mins(S.drive[r.p.id])} Fahrt${r.p.lift ? ` + Bahn (${r.p.lift.price || 'Preis unbekannt'})` : ', keine Bahn nötig'}</span><span class="sub">Los um <b>${clock(r.win.go)}</b> · ${sure(r)}</span></button>`;
+const pickCard = (r, label) => `<button class="pick" data-pick="${r.p.id}"><span class="lab">${label}</span><span class="nm">${sunIcon}<b>${r.p.name}</b><b class="hh">${de(r.sun)} h</b></span><span class="sub">${mins(S.drive[r.p.id])} Fahrt${r.p.lift ? ` + Bahn (${r.p.lift.price || 'Preis unbekannt'})` : ', keine Bahn nötig'}</span>${fuel(r.p) == null ? '' : `<span class="sub">Sprit etwa ${fuel(r.p)} € hin und zurück</span>`}<span class="sub">Los um <b>${clock(r.win.go)}</b> · ${sure(r)}</span></button>`;
 
 function renderVerdict(E, all) {
   const v = $('verdict'), d = dayName(S.day, true), b = E.best, home = esc(S.start.name);
@@ -233,15 +236,18 @@ function placeCard(r) {
 }
 
 // ---------- Kosten ----------
+const fuel = (p) => (S.km[p.id] == null ? null : Math.round(((2 * S.km[p.id]) / 100) * S.car.l * S.car.p)); // hin und zurück
 const swiss = (p) => ['kasten', 'ebenalp', 'chaeserrugg'].includes(p.id);
 const costShort = (p) => (!p.lift ? 'keine Bahn nötig' : p.lift.price ? `Bahn ${p.lift.price}` : 'Bahnpreis unbekannt');
 function costTable(p) {
-  const rows = [];
+  const rows = [], eur = fuel(p);
+  if (eur != null) rows.push(['Sprit, hin und zurück', `ca. ${eur} €`, `2 × ${S.km[p.id]} km auf der Straße, für das ganze Auto.`]);
   if (p.lift) rows.push(['Seilbahn, nötig', p.lift.price || 'unbekannt', p.lift.priceNote + ', pro Erwachsenem.', p.lift.priceUrl]);
   const f = swiss(p) && FERRY.find((q) => Math.hypot((q.lat - S.start.lat) * 111, (q.lon - S.start.lon) * 75) < 5);
   if (f) rows.push([`Fähre ${f.name}, optional`, f.price, `${f.note} Reisezeit etwa ${mins(f.total[p.id])} statt ${mins(S.drive[p.id])}.`, f.url]);
-  if (!rows.length) return '<p><b>Kosten:</b> keine Seilbahn und keine Fähre nötig.</p>';
-  return `<table class="cost"><caption>Kosten</caption>${rows.map((r) => `<tr><th scope="row">${r[0]}<small>${r[2]} <a href="${r[3]}" target="_blank" rel="noopener">Quelle</a></small></th><td>${r[1]}</td></tr>`).join('')}</table>`;
+  if (!rows.length) return '<p><b>Kosten:</b> keine Seilbahn nötig, Spritkosten gerade nicht verfügbar.</p>';
+  return `<table class="cost"><caption>Kosten</caption>${rows.map((r) => `<tr><th scope="row">${r[0]}<small>${r[2]}${r[3] ? ` <a href="${r[3]}" target="_blank" rel="noopener">Quelle</a>` : ''}</small></th><td>${r[1]}</td></tr>`).join('')}</table>
+  <p class="car">Dein Auto: <label><input data-car="l" inputmode="decimal" value="${de(S.car.l)}" aria-label="Verbrauch in Litern je 100 Kilometer"> l/100 km</label> <label><input data-car="p" inputmode="decimal" value="${de(S.car.p, 2)}" aria-label="Spritpreis in Euro je Liter"> €/l</label></p>`;
 }
 
 // ---------- Tagesgrafik: Achtel, Sonne, Zeitfenster ----------
@@ -480,7 +486,7 @@ async function refresh() {
   if (!S.wx) $('verdict').innerHTML = '<p>Vorhersage wird geladen …</p>';
   const [wx, dr] = await Promise.allSettled([fetchWeather(start), fetchDrive(start)]);
   if (n !== loadNo) return;
-  S.drive = dr.status === 'fulfilled' ? dr.value : {};
+  S.drive = dr.status === 'fulfilled' ? dr.value.min : {}; S.km = dr.status === 'fulfilled' ? dr.value.km : {};
   if (wx.status === 'rejected') {
     S.wx = null; $('days').innerHTML = $('list').innerHTML = $('detail').innerHTML = '';
     $('verdict').className = 'card verdict err';
@@ -519,6 +525,12 @@ $('searchForm').onsubmit = async (e) => {
 $('days').onclick = (e) => { const b = e.target.closest('[data-day]'); if (b) { S.day = +b.dataset.day; S.picked = true; render(); $('days').children[S.day].focus({ preventScroll: true }); } };
 document.querySelector('.app').addEventListener('click', (e) => { const b = e.target.closest('[data-pick]'); if (b) select(b.dataset.pick); });
 document.addEventListener('input', (e) => { if (e.target.matches('.hour')) { stopPlay(); setHour(+e.target.value); } });
+document.addEventListener('change', (e) => {
+  const k = e.target.dataset?.car; if (!k) return;
+  const v = parseFloat(e.target.value.replace(',', '.'));
+  if (v > 0 && v < (k === 'l' ? 40 : 10)) { S.car = { ...S.car, [k]: v }; save('car', S.car); }
+  render();
+});
 $('allBtn').onclick = () => { S.all = !S.all; render(); };
 $('filters').onclick = (e) => { const t = e.target.dataset.tag; if (t) { S.filter = S.filter === t ? null : t; render(); } };
 let playing = null;
