@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ab in die Sonne</title>
+<meta name="theme-color" content="#eef1f4">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Sonne">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/figtree@5/index.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="app">
+  <section class="panel">
+    <header class="top">
+      <h1><img src="icon.svg" alt="" width="28" height="28">Ab in die Sonne</h1>
+      <button class="start" id="startBtn" aria-expanded="false" aria-controls="startBox"><span>Start</span><b id="startName"></b></button>
+    </header>
+    <div class="card startbox" id="startBox" hidden>
+      <div class="chips" id="presets"></div>
+      <form id="searchForm"><input id="q" type="search" placeholder="Ort eingeben" aria-label="Startort suchen" autocomplete="off"><button>Suchen</button></form>
+      <div id="results" role="status"></div>
+      <p class="fine">Dein Standort bleibt auf diesem Gerät. Nur gerundete Koordinaten gehen an Open-Meteo (Wetter) und OSRM (Fahrzeit).</p>
+    </div>
+    <div class="card verdict" id="verdict" aria-live="polite"><p>Vorhersage wird geladen …</p></div>
+    <div class="days" id="days" role="group" aria-label="Tag wählen"></div>
+    <div id="detail"></div>
+    <button class="more-btn" id="allBtn" aria-expanded="false" aria-controls="allBox">Alle 14 Ziele zeigen</button>
+    <div id="allBox" hidden><div class="chips" id="filters"></div><div id="list"></div></div>
+    <p class="fine foot">Sonnenstunden sind der Mittelwert aus bis zu drei Wettermodellen. Bergschatten und Verkehr sind nicht eingerechnet, für Seilbahnen sind pauschal 20 Minuten angesetzt. Sprit, Parken und Vignetten fehlen in den Kosten. Preisstand 26.12.2026. Prüfe vor der Abfahrt, ob Bahn und Gasthaus offen sind.<br>Wetter: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> · Fahrzeit: <a href="https://project-osrm.org" target="_blank" rel="noopener">OSRM</a></p>
+  </section>
+  <section class="map-wrap" aria-label="Sonnenkarte">
+    <div id="map"></div>
+    <div class="map-tools"><button id="btnAlps" aria-pressed="true">Gipfel und Täler</button><button id="btn3d" aria-pressed="true">3D</button><button id="btnAll">Übersicht</button></div>
+    <div class="timebar"><p id="legend"><i class="k1"></i>Sonne <i class="k2"></i>Wolken oder Nebel</p><label class="time"><span class="tm"></span><input type="range" class="hour" min="8" max="17" step="1" value="12" aria-label="Uhrzeit"></label><button id="play">Abspielen</button></div>
+  </section>
+</main>
+<script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
