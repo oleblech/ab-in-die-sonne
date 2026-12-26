@@ -7,8 +7,8 @@ const MODELS = ['icon_seamless', 'meteoswiss_icon_ch2', 'ecmwf_ifs025'];
 const LEVELS = [1000, 975, 950, 925, 900, 850, 800, 700];
 const H0 = 8, H1 = 17; // betrachtete Tagesstunden
 const DAYS = 7;
-// Kontrasttag: am Startort wenig Sonne (h), am Ziel viel, begrenzte Bewölkung (Achtel) und Fahrzeit (min)
-const RULE = { homeMax: 2, sunMin: 5, oktaMax: 4, driveMax: 95 };
+// Kontrasttag: am Startort wenig Sonne (h), am Ziel viel, begrenzte Fahrzeit (min)
+const RULE = { homeMax: 2, sunMin: 5, driveMax: 95 };
 const de = (n, d = 1) => n.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
 const clock = (min) => `${Math.floor(min / 60)}:${String(Math.round(min) % 60).padStart(2, '0')}`;
 const mins = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`);
@@ -156,19 +156,19 @@ function evalDay(day) {
       if (v >= 0.3) warm = Math.max(warm, tempAt(s, day, h) ?? -99);
     }
     // Zeitfenster vor Ort: erste bis letzte Sonnenstunde, begrenzt durch die Bahnzeiten
-    let last = null; const sky = [];
-    for (let h = H0; h < H1; h++) if (sunAt(s, day, h) >= 0.5) { last = (h + 1) * 60; if (first != null && h * 60 >= first - 59) sky.push(okta(s, day, h)); }
+    let last = null;
+    for (let h = H0; h < H1; h++) if (sunAt(s, day, h) >= 0.5) last = (h + 1) * 60;
     let win = null;
     if (first != null && last != null) {
       const a = Math.max(first, p.lift ? p.lift.open + LIFT_MIN : 0), b = Math.min(last, p.lift ? p.lift.close : 1440);
       if (b - a >= 45) win = { a, b, go: tr == null ? null : a - tr, back: tr == null ? null : b + tr };
     }
-    const o = avg(sky), kinds = {}; let ok = 0, okN = 0;
+    const kinds = {}; let ok = 0, okN = 0;
     for (let h = H0; h < H1; h++) if (sunAt(s, day, h) >= 0.3) { const q = skyAt(s, day, h, fogTop(day, h), p.ele); kinds[q] = (kinds[q] || 0) + 1; const c = okta(s, day, h); if (c != null) { ok += c; okN++; } }
     const main = Object.entries(kinds).sort((x, y) => y[1] - x[1])[0]?.[0];
     const look = full < 1 || !main ? 'kaum Sonne' : main === 'unsure' ? 'viele Wolken, Sonne unsicher' : main === 'sun' ? (okN && ok / okN <= 2 ? 'strahlend blau' : okN && ok / okN <= 4 ? 'leicht bewölkt' : 'sonnig') : SKY[main];
     const late = !!nowMin && full >= 1 && last != null && from > last - 45;
-    const hit = homeFull < RULE.homeMax && full >= RULE.sunMin && o != null && o <= RULE.oktaMax && S.drive[p.id] != null && S.drive[p.id] <= RULE.driveMax && win && (!nowMin || (sun >= 2 && win.go >= nowMin - 5));
+    const hit = homeFull < RULE.homeMax && full >= RULE.sunMin && S.drive[p.id] != null && S.drive[p.id] <= RULE.driveMax && win && (!nowMin || (sun >= 2 && win.go >= nowMin - 5));
     return { p, i, sun, tr, hit, late, first, win, look, warm, yes: votes.filter((v) => v === true).length, of: votes.filter((v) => v !== null).length, score: sun - (1.6 * (tr ?? 90)) / 60 };
   }).sort((a, b) => b.score - a.score);
   let fog = [];
@@ -190,7 +190,7 @@ const sunIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy=
 const cloudPath = 'M7 18.5h10.2a4 4 0 0 0 .5-8 6 6 0 0 0-11.4-1.3A4.7 4.7 0 0 0 7 18.5z';
 const cloudIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${cloudPath}" fill="#a7b3c0"/></svg>`;
 const halfIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="16" cy="8" r="4.6" fill="#f5c453"/><path d="${cloudPath}" fill="#c3ccd6"/></svg>`;
-const sure = (r) => (r.of >= 2 && r.yes === r.of ? 'ziemlich sicher' : r.yes * 2 > r.of ? 'wahrscheinlich' : 'noch wackelig');
+const sure = (r) => (r.look.includes('unsicher') ? r.look : r.of >= 2 && r.yes === r.of ? 'ziemlich sicher' : r.yes * 2 > r.of ? 'wahrscheinlich' : 'noch wackelig');
 const sel = () => PLACES.find((p) => p.id === S.sel);
 
 function render() {
