@@ -44,29 +44,40 @@ async function getJSON(url, tries = 3) {
 async function fetchWeather(start) {
   const lat = start.lat.toFixed(2), lon = start.lon.toFixed(2);
   const key = `${berlinNow().date}|${lat},${lon}`;
-  const c = load('wx4');
+  const c = load('wx5');
   if (c && c.key === key && Date.now() - c.at < 30 * 60e3) return c.data;
   const api = 'https://api.open-meteo.com/v1/forecast?timezone=Europe%2FBerlin&forecast_days=' + DAYS;
   const levelVars = LEVELS.flatMap((l) => [`relative_humidity_${l}hPa`, `geopotential_height_${l}hPa`, `cloud_cover_${l}hPa`]).join(',');
   const [home, spots, prof] = await Promise.all([
-    getJSON(`${api}&latitude=${lat}&longitude=${lon}&hourly=sunshine_duration,temperature_2m,cloud_cover&models=${MODELS}`),
-    getJSON(`${api}&latitude=${PLACES.map((p) => p.lat)}&longitude=${PLACES.map((p) => p.lon)}&elevation=${PLACES.map((p) => p.ele)}&hourly=sunshine_duration,temperature_2m,cloud_cover&models=${MODELS}`),
+    getJSON(`${api}&latitude=${lat}&longitude=${lon}&hourly=sunshine_duration,temperature_2m,cloud_cover,cloud_cover_low,cloud_cover_mid&models=${MODELS}`),
+    getJSON(`${api}&latitude=${PLACES.map((p) => p.lat)}&longitude=${PLACES.map((p) => p.lon)}&elevation=${PLACES.map((p) => p.ele)}&hourly=sunshine_duration,temperature_2m,cloud_cover,cloud_cover_low,cloud_cover_mid&models=${MODELS}`),
     getJSON(`${api}&latitude=${lat}&longitude=${lon}&hourly=${levelVars}`),
   ]);
   const data = { dates: prof.hourly.time.filter((_, i) => i % 24 === 0).map((t) => t.slice(0, 10)), homeEle: prof.elevation, home: slim(home), spots: spots.map(slim), prof: prof.hourly };
   delete data.prof.time;
-  save('wx4', { key, at: Date.now(), data });
+  save('wx5', { key, at: Date.now(), data });
   return data;
 }
 // je Modell: Sonnenstunden-Anteil und Temperatur pro Stunde
 function slim(d) {
   const h = d.hourly;
-  return MODELS.map((m) => ({ sun: (h[`sunshine_duration_${m}`] || []).map((v) => (v == null ? null : v / 3600)), t: h[`temperature_2m_${m}`] || [], cc: h[`cloud_cover_${m}`] || [] }));
+  return MODELS.map((m) => ({ sun: (h[`sunshine_duration_${m}`] || []).map((v) => (v == null ? null : v / 3600)), t: h[`temperature_2m_${m}`] || [], cc: h[`cloud_cover_${m}`] || [], thick: (h[`cloud_cover_low_${m}`] || []).map((v, i) => Math.max(v ?? 0, h[`cloud_cover_mid_${m}`]?.[i] ?? 0)) }));
 }
 const avg = (a) => { const b = a.filter((v) => v != null); return b.length ? b.reduce((x, y) => x + y, 0) / b.length : null; };
 // Open-Meteo summiert die vorangegangene Stunde: Wert um 13:00 gilt für 12 bis 13 Uhr
 const sunAt = (s, day, hour) => avg(s.map((m) => m.sun[day * 24 + hour + 1])) ?? 0;
 const okta = (s, day, hour) => { const c = avg(s.map((m) => m.cc[day * 24 + hour])); return c == null ? null : Math.round(c / 12.5); };
+// Gemeinsame Einordnung aus Sonnenminuten und Bewölkung, damit alle Anzeigen dasselbe sagen.
+// fog = Nebelobergrenze, ele = Höhe des Ortes: Liegt der Ort klar darüber, stammen die Wolken wohl vom Nebel darunter.
+const SKY = { sun: 'Sonne', mix: 'Sonne und Wolken', veil: 'Sonne durch Schleierwolken', unsure: 'unsicher', grey: 'bewölkt', low: 'kaum Sonne' };
+function skyAt(s, day, hour, fog, ele) {
+  const v = sunAt(s, day, hour), k = okta(s, day, hour);
+  if (v < 0.3) return k == null || k >= 6 ? 'grey' : 'low';
+  if (k == null || k <= 4) return 'sun';
+  if (k <= 6) return 'mix';
+  if ((avg(s.map((m) => m.thick[day * 24 + hour])) ?? 100) < 50) return 'veil';
+  return fog && v >= 0.5 && ele - fog >= 150 ? 'sun' : 'unsure';
+}
 const tempAt = (s, day, hour) => avg(s.map((m) => m.t[day * 24 + hour]));
 
 async function fetchDrive(start) {
@@ -78,13 +89,14 @@ async function fetchDrive(start) {
 // Sonnenschein als Gitter über die Region, für die Karte
 const GRID = { lat0: 47.0, lat1: 48.0, nLat: 11, lon0: 8.8, lon1: 10.6, nLon: 13 };
 async function fetchGrid() {
-  const key = berlinNow().date, c = load('grid1');
+  const key = berlinNow().date, c = load('grid2');
   if (c && c.key === key && Date.now() - c.at < 60 * 60e3) return c.data;
   const la = [], lo = [];
   for (let i = 0; i < GRID.nLat; i++) for (let j = 0; j < GRID.nLon; j++) { la.push((GRID.lat1 - (i * (GRID.lat1 - GRID.lat0)) / (GRID.nLat - 1)).toFixed(2)); lo.push((GRID.lon0 + (j * (GRID.lon1 - GRID.lon0)) / (GRID.nLon - 1)).toFixed(2)); }
-  const d = await getJSON(`https://api.open-meteo.com/v1/forecast?timezone=Europe%2FBerlin&forecast_days=${DAYS}&hourly=sunshine_duration&models=icon_seamless&latitude=${la}&longitude=${lo}`, 2);
-  const data = d.map((q) => q.hourly.sunshine_duration.map((v) => Math.round((v || 0) / 36)));
-  save('grid1', { key, at: Date.now(), data });
+  const d = await getJSON(`https://api.open-meteo.com/v1/forecast?timezone=Europe%2FBerlin&forecast_days=${DAYS}&hourly=sunshine_duration,cloud_cover_low,cloud_cover_mid&models=icon_seamless&latitude=${la}&longitude=${lo}`, 2);
+  // Sonnenschein trotz dichter tiefer oder mittlerer Wolken gilt als unsicher und zählt auf der Karte weniger
+  const data = d.map(({ hourly: q }) => q.sunshine_duration.map((v, i) => Math.round(((v || 0) / 36) * (Math.max(q.cloud_cover_low[i - 1] ?? 0, q.cloud_cover_mid[i - 1] ?? 0) >= 80 ? 0.4 : 1))));
+  save('grid2', { key, at: Date.now(), data });
   return data;
 }
 
@@ -92,6 +104,7 @@ async function fetchGrid() {
 // Oberkante der untersten feuchten Schicht, wenn es darüber trocken ist. Sonst null.
 function fogTop(day, hour) {
   const i = day * 24 + hour, P = S.wx.prof;
+  if (sunAt(S.wx.home, day, hour) >= 0.5) return null; // Sonne am Startort spricht gegen Nebel
   const L = LEVELS.map((l) => ({ z: P[`geopotential_height_${l}hPa`][i], rh: P[`relative_humidity_${l}hPa`][i], cc: P[`cloud_cover_${l}hPa`][i] })).filter((x) => x.z != null && x.rh != null && x.z > S.wx.homeEle - 60);
   const wet = (x) => x.rh >= 97 || x.cc >= 60;
   const a = L.findIndex(wet);
@@ -133,9 +146,13 @@ function evalDay(day) {
       const a = Math.max(first, p.lift ? p.lift.open + LIFT_MIN : 0), b = Math.min(last, p.lift ? p.lift.close : 1440);
       if (b - a >= 45) win = { a, b, go: tr == null ? null : a - tr, back: tr == null ? null : b + tr };
     }
-    const o = avg(sky), look = sun < 1 ? 'kaum Sonne' : o == null ? 'sonnig' : o <= 2 ? 'strahlend blau' : o <= 4 ? 'leicht bewölkt' : o <= 6 ? 'Sonne und Wolken' : 'Sonne durch Schleierwolken';
+    const o = avg(sky), kinds = {}; let ok = 0, okN = 0;
+    for (let h = H0; h < H1; h++) if (sunAt(s, day, h) >= 0.3) { const q = skyAt(s, day, h, fogTop(day, h), p.ele); kinds[q] = (kinds[q] || 0) + 1; const c = okta(s, day, h); if (c != null) { ok += c; okN++; } }
+    const main = Object.entries(kinds).sort((x, y) => y[1] - x[1])[0]?.[0];
+    const look = full < 1 || !main ? 'kaum Sonne' : main === 'unsure' ? 'viele Wolken, Sonne unsicher' : main === 'sun' ? (okN && ok / okN <= 2 ? 'strahlend blau' : okN && ok / okN <= 4 ? 'leicht bewölkt' : 'sonnig') : SKY[main];
+    const late = !!nowMin && full >= 1 && last != null && from > last - 45;
     const hit = homeFull < RULE.homeMax && full >= RULE.sunMin && o != null && o <= RULE.oktaMax && S.drive[p.id] != null && S.drive[p.id] <= RULE.driveMax && win && (!nowMin || (sun >= 2 && win.go >= nowMin - 5));
-    return { p, i, sun, tr, hit, first, win, look, warm, yes: votes.filter((v) => v === true).length, of: votes.filter((v) => v !== null).length, score: sun - (1.6 * (tr ?? 90)) / 60 };
+    return { p, i, sun, tr, hit, late, first, win, look, warm, yes: votes.filter((v) => v === true).length, of: votes.filter((v) => v !== null).length, score: sun - (1.6 * (tr ?? 90)) / 60 };
   }).sort((a, b) => b.score - a.score);
   let fog = [];
   for (let h = H0; h < H1; h++) { const f = fogTop(day, h); if (f) fog.push(f); }
@@ -212,7 +229,7 @@ function placeCard(r) {
   return `<article class="card place" id="place"><div class="ph">${m.map((f) => `<figure><img src="${esc(f.src)}" alt="${esc(f.alt)}" loading="lazy"><figcaption>${esc(f.alt)} · Foto: ${ext(esc(f.page), esc(f.by))}, ${esc(f.lic)}</figcaption></figure>`).join('')}</div>
   <div class="body"><div class="ttl"><h2>${p.name}</h2><b class="hh">${de(r.sun)} h</b><span class="sub">${p.area} · ${p.ele} m</span><span class="sub">${S.drive[p.id] == null ? 'Fahrzeit unbekannt' : mins(S.drive[p.id])}${p.lift ? ' + Bahn' : ''}</span></div>
   <p>${p.text}</p><div class="acts">${p.cam ? ext(p.cam, 'Live-Webcam', 'main') : ''}${p.url ? ext(p.url, 'Website', p.cam ? '' : 'main') : ''}${ext(nav, 'Route')}</div>
-  ${dayChart(r)}<dl class="facts"><div><dt>Losfahren</dt><dd>${r.win?.go != null ? clock(r.win.go) : 'k. A.'}</dd></div><div><dt>Bis zu</dt><dd>${r.warm > -99 ? `${Math.round(r.warm)} °C` : 'k. A.'}</dd></div><div><dt>Himmel</dt><dd>${r.look}</dd></div></dl>${costTable(p)}</div></article>`;
+  ${dayChart(r)}<dl class="facts"><div><dt>Losfahren</dt><dd>${r.win?.go != null ? clock(r.win.go) : r.late ? 'heute zu spät' : r.tr == null ? 'k. A.' : 'lohnt nicht'}</dd></div><div><dt>Bis zu</dt><dd>${r.warm > -99 ? `${Math.round(r.warm)} °C` : 'k. A.'}</dd></div><div><dt>Himmel</dt><dd>${r.look}</dd></div></dl>${costTable(p)}</div></article>`;
 }
 
 // ---------- Kosten ----------
@@ -236,7 +253,7 @@ function dayChart(r) {
     o += `<circle cx="${cx}" cy="14" r="8" fill="#cfe4f7" stroke="#6b7a8c"/>`;
     if (k >= 8) o += `<circle cx="${cx}" cy="14" r="8" fill="#6b7a8c"/>`;
     else if (k > 0) { const w = (k / 8) * 2 * Math.PI; o += `<path d="M${cx} 14V6A8 8 0 ${k > 4 ? 1 : 0} 1 ${cx + 8 * Math.sin(w)} ${14 - 8 * Math.cos(w)}Z" fill="#6b7a8c"/>`; }
-    o += `<text x="${cx}" y="36" text-anchor="middle">${k ?? '–'}/8</text><rect x="${x(h * 60) + 1.5}" y="44" width="${cw - 3}" height="40" rx="2" fill="#eef1f4"/><rect x="${x(h * 60) + 1.5}" y="${84 - 40 * v}" width="${cw - 3}" height="${40 * v}" rx="2" fill="#ffb81c"/>`;
+    o += `<text x="${cx}" y="36" text-anchor="middle">${k ?? '–'}/8</text><rect x="${x(h * 60) + 1.5}" y="44" width="${cw - 3}" height="40" rx="2" fill="#eef1f4"/><rect x="${x(h * 60) + 1.5}" y="${84 - 40 * v}" width="${cw - 3}" height="${40 * v}" rx="2" fill="${skyAt(s, S.day, h, fogTop(S.day, h), r.p.ele) === 'unsure' ? '#fbe3a6' : '#ffb81c'}"/>`;
     if ((h - A) % 2 === 0) o += `<text x="${x(h * 60)}" y="124" text-anchor="${h === A ? 'start' : 'middle'}">${h}</text>`;
   }
   o += `<text x="${W - 4}" y="124" text-anchor="end">19 Uhr</text>`;
@@ -249,7 +266,7 @@ function dayChart(r) {
     label = `Vor Ort ${clock(w.a)} bis ${clock(w.b)}`;
   }
   let hours = ''; for (let h = H0; h < H1; h++) hours += `${h} Uhr ${okta(s, S.day, h) ?? '?'} Achtel, `;
-  return `<figure><svg class="dchart" viewBox="0 0 ${W} 128" role="img" aria-label="${label}. Bewölkung: ${hours}">${o}</svg><figcaption class="fine">Oben Bewölkung in Achteln, Mitte Sonnenschein je Stunde, unten dein Zeitfenster (blau Fahrt, gelb vor Ort).</figcaption></figure>`;
+  return `<figure><svg class="dchart" viewBox="0 0 ${W} 128" role="img" aria-label="${label}. Bewölkung: ${hours}">${o}</svg><figcaption class="fine">Oben Bewölkung in Achteln, Mitte Sonnenschein je Stunde (blass: unsicher, weil dichte Wolken vorhergesagt sind), unten dein Zeitfenster (blau Fahrt, gelb vor Ort).</figcaption></figure>`;
 }
 
 // ---------- Uhrzeit und Seitenansicht ----------
@@ -263,34 +280,38 @@ function renderTime() {
 function renderSide() {
   const svg = $('side'), r = S.row; if (!svg || !r) return;
   const W = 360, H = 190, p = r.p, top = Math.max(1500, p.ele + 450), y = (z) => 172 - ((z - 300) / (top - 300)) * 150;
-  const f = fogTop(S.day, S.hour), up = sunAt(S.wx.spots[r.i], S.day, S.hour), low = sunAt(S.wx.home, S.day, S.hour);
-  const yl = y(S.wx.homeEle), yp = y(p.ele), grey = up < 0.3 && low < 0.3 && !(f && f < p.ele);
+  const f = fogTop(S.day, S.hour), up = sunAt(S.wx.spots[r.i], S.day, S.hour), low = sunAt(S.wx.home, S.day, S.hour), spot = S.wx.spots[r.i];
+  const su = skyAt(spot, S.day, S.hour, f, p.ele), sl = f ? 'fog' : skyAt(S.wx.home, S.day, S.hour), ku = okta(spot, S.day, S.hour), kl = okta(S.wx.home, S.day, S.hour);
+  const bright = ['sun', 'mix', 'veil'], sunny = bright.includes(su), cloud = { grey: 1, unsure: 1, mix: 1 };
+  const yl = y(S.wx.homeEle), yp = y(p.ele), grey = !sunny && !bright.includes(sl) && !(f && f < p.ele && su !== 'grey');
   let s = `<defs><linearGradient id="sk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${grey ? '#aab6c2' : '#6fb0ea'}"/><stop offset="1" stop-color="${grey ? '#d3dae1' : '#d8ebfa'}"/></linearGradient><filter id="bl" x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="4"/></filter></defs><rect width="${W}" height="${H}" rx="8" fill="url(#sk)"/>`;
-  if (up >= 0.3) s += `<circle cx="196" cy="26" r="24" fill="#ffd45e" opacity=".45"/><circle cx="196" cy="26" r="14" fill="#ffb81c"/>`;
+  if (sunny || su === 'unsure') s += `<g opacity="${su === 'unsure' ? 0.35 : su === 'veil' ? 0.7 : 1}"><circle cx="282" cy="26" r="22" fill="#ffd45e" opacity=".45"/><circle cx="282" cy="26" r="13" fill="#ffb81c"/></g>`;
   s += `<path d="M150 ${yl} L205 ${(yl + yp) / 2 + 14} L232 ${(yl + yp) / 2 + 2} L282 ${yp} L312 ${yp + 16} L360 ${yp + 42} V${H} H150Z" fill="#6f8f63"/><path d="M282 ${yp} L312 ${yp + 16} L330 ${yp + 26} L300 ${yp + 30} L276 ${yp + 22} L258 ${yp + 26} L252 ${yp + 22}Z" fill="#fff"/>`;
   s += `<rect x="0" y="${yl}" width="152" height="${H - yl}" fill="#4f8fc0"/>`;
   if (f) s += `<g filter="url(#bl)"><rect x="-20" y="${y(f)}" width="${W + 40}" height="${H - y(f) + 20}" fill="#eef1f4" opacity=".9"/></g><text x="10" y="${y(f) - 7}" class="fogt">Nebel bis ca. ${round50(f)} m</text>`;
-  else if (low < 0.3) s += `<g filter="url(#bl)" fill="#dfe5eb"><ellipse cx="70" cy="62" rx="78" ry="15"/><ellipse cx="120" cy="54" rx="50" ry="13"/>${up < 0.3 ? '<ellipse cx="270" cy="24" rx="90" ry="14"/>' : ''}</g>`;
+  if (!f && cloud[sl]) s += `<g filter="url(#bl)" fill="#dfe5eb"><ellipse cx="66" cy="62" rx="74" ry="${sl === 'mix' ? 9 : 15}"/><ellipse cx="106" cy="54" rx="44" ry="${sl === 'mix' ? 7 : 13}"/></g>`;
+  if (cloud[su]) s += `<g filter="url(#bl)" fill="#dfe5eb"><ellipse cx="${su === 'mix' ? 322 : 282}" cy="${su === 'mix' ? 44 : 32}" rx="${su === 'mix' ? 40 : 84}" ry="${su === 'mix' ? 9 : 16}"/></g>`;
   const tag = (x, yy, a, b) => `<circle cx="${x}" cy="${yy}" r="4" fill="#274b8f" stroke="#fff" stroke-width="1.5"/><text x="${x}" y="${yy - 20}" text-anchor="middle" class="pl">${a}</text><text x="${x}" y="${yy - 8}" text-anchor="middle" class="ps">${b}</text>`;
-  s += tag(70, yl, esc(S.start.name), low >= 0.3 ? 'Sonne' : 'grau') + tag(282, yp, p.name, `${p.ele} m · ${up >= 0.3 ? 'Sonne' : 'keine Sonne'}`);
+  s += tag(70, yl, esc(S.start.name), f ? 'Nebel' : `${SKY[sl]}${kl == null ? '' : `, ${kl}/8`}`) + tag(282, yp, p.name, `${SKY[su]}${ku == null ? '' : `, ${ku}/8`}`);
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = s;
   let t;
   if (f && Math.abs(f - p.ele) < 150) t = `Um ${S.hour} Uhr endet der Nebel ungefähr auf Höhe von ${p.name}. Das kann knapp werden, schau vorher auf die Webcam.`;
-  else if (f && f < p.ele) t = `Um ${S.hour} Uhr endet der Nebel bei etwa ${round50(f)} m. ${p.name} liegt ${round50(p.ele - f)} m darüber${up >= 0.3 ? ' in der Sonne' : ', aber darüber sind weitere Wolken'}.`;
+  else if (f && f < p.ele) t = `Um ${S.hour} Uhr endet der Nebel bei etwa ${round50(f)} m. ${p.name} liegt ${round50(p.ele - f)} m darüber${su === 'sun' ? ' in der Sonne' : sunny ? `: ${SKY[su]}` : su === 'unsure' ? ', ob dort die Sonne scheint, ist aber unsicher' : ', aber auch dort kommt kaum Sonne durch'}.${su === 'sun' && ku >= 7 ? ' Die Achtel zählen den Nebel darunter vermutlich mit.' : ''}`;
   else if (f) t = `Um ${S.hour} Uhr reicht der Nebel bis etwa ${round50(f)} m. ${p.name} steckt noch drin.`;
-  else if (up >= 0.3 && low >= 0.3) t = `Um ${S.hour} Uhr scheint die Sonne unten und oben.`;
-  else if (up >= 0.3) t = `Um ${S.hour} Uhr ist es unten bewölkt und oben sonnig.`;
-  else t = `Um ${S.hour} Uhr kommt oben keine Sonne durch.`;
+  else if (su === 'unsure') t = `Um ${S.hour} Uhr ist unsicher, ob oben die Sonne durchkommt: Vorhergesagt sind dichte Wolken (${ku}/8), aber auch Sonnenschein. Schau vorher auf die Webcam.`;
+  else t = `Um ${S.hour} Uhr: unten ${SKY[sl]}, oben ${SKY[su]}.`;
   svg.setAttribute('aria-label', t); $('sideText').textContent = t;
 }
 
 // ---------- Karte ----------
 let map = null, mapReady = false, homePin; const pins = {};
+// Übersicht: Blick vom Bodensee nach Süden auf die Alpen
+const view = () => ({ center: [innerWidth < 900 ? 9.62 : 9.72, 47.45], zoom: innerWidth < 900 ? 7.65 : 8.8, pitch: S.d3 ? 58 : 0, bearing: 180 });
 function initMap() {
   if (!window.maplibregl) { $('map').textContent = 'Karte konnte nicht geladen werden.'; return; }
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   try {
-    map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/positron', center: [9.7, 47.36], zoom: innerWidth < 900 ? 7.9 : 8.8, pitch: 55, bearing: 12, cooperativeGestures: innerWidth < 900, locale: { 'CooperativeGesturesHandler.MobileHelpText': 'Karte mit zwei Fingern bewegen', 'CooperativeGesturesHandler.WindowsHelpText': 'Strg + Scrollen zum Zoomen', 'CooperativeGesturesHandler.MacHelpText': '⌘ + Scrollen zum Zoomen' }, maxPitch: 75, attributionControl: { compact: true }, fadeDuration: calm ? 0 : 200 });
+    map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/positron', ...view(), cooperativeGestures: innerWidth < 900, locale: { 'CooperativeGesturesHandler.MobileHelpText': 'Karte mit zwei Fingern bewegen', 'CooperativeGesturesHandler.WindowsHelpText': 'Strg + Scrollen zum Zoomen', 'CooperativeGesturesHandler.MacHelpText': '⌘ + Scrollen zum Zoomen' }, maxPitch: 75, attributionControl: { compact: true }, fadeDuration: calm ? 0 : 200 });
   } catch { $('map').textContent = 'Dieses Gerät kann die 3D-Karte nicht anzeigen.'; return; }
   mouseRotate();
   map.on('style.load', () => {
@@ -302,7 +323,7 @@ function initMap() {
     map.setPaintProperty('water', 'fill-color', '#5fa5d6');
     for (const id of ['landcover_wood', 'landuse_residential', 'park']) if (map.getLayer(id)) map.setPaintProperty(id, 'fill-opacity', 0.25);
     map.addLayer({ id: 'relief', type: 'hillshade', source: 'dem2', paint: { 'hillshade-exaggeration': 0.45, 'hillshade-shadow-color': '#42566e', 'hillshade-highlight-color': '#fff6de', 'hillshade-illumination-direction': 190 } }, sym);
-    map.addLayer({ id: 'fog', type: 'color-relief', source: 'dem2', paint: { 'color-relief-opacity': 0, 'color-relief-color': fogColor(800) } }, sym);
+    map.addLayer({ id: 'fog', type: 'color-relief', source: 'dem2', layout: { visibility: 'none' }, paint: { 'color-relief-opacity': 0.92, 'color-relief-color': fogColor(800) } }, sym);
     const gx = (GRID.lon1 - GRID.lon0) / (GRID.nLon - 1) / 2, gy = (GRID.lat1 - GRID.lat0) / (GRID.nLat - 1) / 2, L = GRID.lon0 - gx, R = GRID.lon1 + gx, N = GRID.lat1 + gy, B = GRID.lat0 - gy;
     map.addSource('sun', { type: 'image', url: BLANK, coordinates: [[L, N], [R, N], [R, B], [L, B]] });
     map.addLayer({ id: 'sun', type: 'raster', source: 'sun', layout: { visibility: 'none' }, paint: { 'raster-opacity': 1, 'raster-fade-duration': 0 } }, 'fog');
@@ -388,17 +409,24 @@ function renderFog() {
   if (!mapReady) return;
   const f = fogTop(S.day, S.hour);
   if (f) map.setPaintProperty('fog', 'color-relief-color', fogColor(f));
-  map.setPaintProperty('fog', 'color-relief-opacity', f ? 0.92 : 0);
+  // Sichtbarkeit statt Deckkraft: Weiche Übergänge bleiben im 3D-Zwischenspeicher der Karte stecken
+  map.setLayoutProperty('fog', 'visibility', f ? 'visible' : 'none');
 }
 const BLANK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const cvS = document.createElement('canvas'), cvB = document.createElement('canvas');
 // Wolken weiß, Sonne als warmes Licht. Am Rand läuft die Fläche aus.
 function renderSunLayer() {
-  if (!mapReady || !S.grid) return;
+  if (!mapReady || !S.grid || !S.wx) return;
   const { nLat, nLon } = GRID, g = cvS.getContext('2d'); cvS.width = nLon; cvS.height = nLat;
   const im = g.createImageData(nLon, nLat);
+  // Rund um Startort und Ziele zählt deren Einordnung aus mehreren Modellen, dazwischen das Gitter
+  const SHOW = { sun: 1, mix: 0.75, veil: 0.75, unsure: 0.4, low: 0.2, grey: 0 }, f = fogTop(S.day, S.hour);
+  const known = [[S.start.lat, S.start.lon, f ? 0 : SHOW[skyAt(S.wx.home, S.day, S.hour)]], ...PLACES.map((p, n) => [p.lat, p.lon, SHOW[skyAt(S.wx.spots[n], S.day, S.hour, f, p.ele)]])];
   S.grid.forEach((q, k) => {
-    const v = Math.min(1, (q[S.day * 24 + S.hour + 1] || 0) / 100), i = Math.floor(k / nLon), j = k % nLon;
+    const i = Math.floor(k / nLon), j = k % nLon, lat = GRID.lat1 - (i * (GRID.lat1 - GRID.lat0)) / (nLat - 1), lon = GRID.lon0 + (j * (GRID.lon1 - GRID.lon0)) / (nLon - 1);
+    let sum = 0.25 * Math.min(1, (q[S.day * 24 + S.hour + 1] || 0) / 100), wt = 0.25;
+    for (const [a, b, u] of known) { const w = Math.exp(-(((a - lat) * 111) ** 2 + ((b - lon) * 75) ** 2) / 225); sum += w * u; wt += w; }
+    const v = sum / wt;
     const edge = i === 0 || j === 0 || i === nLat - 1 || j === nLon - 1 ? 0 : 1;
     const c = [238 + 17 * v, 241 - 44 * v, 245 - 175 * v], a = v < 0.5 ? 0.86 - 1.3 * v : 0.21 + 0.1 * (v - 0.5) * 2;
     im.data.set([c[0], c[1], c[2], 255 * a * edge], k * 4);
@@ -438,7 +466,7 @@ function select(id) {
 }
 function overview() {
   if (!map) return;
-  map.easeTo({ center: [9.7, 47.36], zoom: innerWidth < 900 ? 7.9 : 8.8, pitch: S.d3 ? 55 : 0, bearing: 12, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1200 });
+  map.easeTo({ ...view(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1200 });
 }
 
 // ---------- Ablauf ----------
