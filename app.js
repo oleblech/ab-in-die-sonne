@@ -14,8 +14,8 @@ const clock = (min) => `${Math.floor(min / 60)}:${String(Math.round(min) % 60).p
 const mins = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-// Startwerte: Durchschnitt Benziner (KBA) und Super E10 (ADAC, 23.12.2026), in der App änderbar
-const CAR = { l: 7.7, p: 1.82 };
+// Startwerte: 8 l/100 km und Diesel (ADAC-Durchschnitt, 23.12.2026), in der App änderbar
+const CAR = { l: 8, p: 2.06 };
 const S = { start: load('start'), day: 0, picked: false, hour: 12, sel: null, all: false, filter: null, wx: null, grid: null, drive: {}, km: {}, car: load('car') || CAR, d3: true, alps: true };
 let loadNo = 0;
 
@@ -46,7 +46,7 @@ async function getJSON(url, tries = 3) {
 async function fetchWeather(start) {
   const lat = start.lat.toFixed(2), lon = start.lon.toFixed(2);
   const key = `${berlinNow().date}|${lat},${lon}`;
-  const c = load('wx5');
+  const c = load('wx6');
   if (c && c.key === key && Date.now() - c.at < 30 * 60e3) return c.data;
   const api = 'https://api.open-meteo.com/v1/forecast?timezone=Europe%2FBerlin&forecast_days=' + DAYS;
   const levelVars = LEVELS.flatMap((l) => [`relative_humidity_${l}hPa`, `geopotential_height_${l}hPa`, `cloud_cover_${l}hPa`]).join(',');
@@ -55,20 +55,31 @@ async function fetchWeather(start) {
     getJSON(`${api}&latitude=${PLACES.map((p) => p.lat)}&longitude=${PLACES.map((p) => p.lon)}&elevation=${PLACES.map((p) => p.ele)}&hourly=sunshine_duration,temperature_2m,cloud_cover,cloud_cover_low,cloud_cover_mid&models=${MODELS}`),
     getJSON(`${api}&latitude=${lat}&longitude=${lon}&hourly=${levelVars}`),
   ]);
-  const data = { dates: prof.hourly.time.filter((_, i) => i % 24 === 0).map((t) => t.slice(0, 10)), homeEle: prof.elevation, home: slim(home), spots: spots.map(slim), prof: prof.hourly };
+  const data = { dates: prof.hourly.time.filter((_, i) => i % 24 === 0).map((t) => t.slice(0, 10)), homeEle: prof.elevation, home: slim(home, prof.elevation), spots: spots.map((d, i) => slim(d, PLACES[i].ele)), prof: prof.hourly };
   delete data.prof.time;
-  save('wx5', { key, at: Date.now(), data });
+  save('wx6', { key, at: Date.now(), data });
   return data;
 }
-// je Modell: Sonnenstunden-Anteil und Temperatur pro Stunde
-function slim(d) {
+// Gewicht je Modell und Begrenzung nach Höhenlage, abgestimmt auf Stationsmessungen von November und Dezember 2026:
+// Im Tiefland melden die Modelle unter dichten Wolken zu viel Sonne, in der Höhe liegt das grobe Modell zu hoch.
+const LOWLAND = 900, WEIGHT = { low: [1, 2, 1], high: [1, 1, 0] };
+const capSun = (v, cloud, ele) => (v == null ? null : ele < LOWLAND ? Math.min(v, 1 - (cloud ?? 0) / 100) : v);
+// je Modell: Sonnenstunden-Anteil, Temperatur und Bewölkung pro Stunde
+function slim(d, ele) {
   const h = d.hourly;
-  return MODELS.map((m) => ({ sun: (h[`sunshine_duration_${m}`] || []).map((v) => (v == null ? null : v / 3600)), t: h[`temperature_2m_${m}`] || [], cc: h[`cloud_cover_${m}`] || [], thick: (h[`cloud_cover_low_${m}`] || []).map((v, i) => Math.max(v ?? 0, h[`cloud_cover_mid_${m}`]?.[i] ?? 0)) }));
+  return MODELS.map((m, n) => {
+    const thick = (h[`cloud_cover_low_${m}`] || []).map((v, i) => Math.max(v ?? 0, h[`cloud_cover_mid_${m}`]?.[i] ?? 0));
+    return { w: WEIGHT[ele < LOWLAND ? 'low' : 'high'][n], sun: (h[`sunshine_duration_${m}`] || []).map((v, i) => capSun(v == null ? null : v / 3600, thick[i - 1], ele)), t: h[`temperature_2m_${m}`] || [], cc: h[`cloud_cover_${m}`] || [], thick };
+  });
 }
 const avg = (a) => { const b = a.filter((v) => v != null); return b.length ? b.reduce((x, y) => x + y, 0) / b.length : null; };
 // Open-Meteo summiert die vorangegangene Stunde: Wert um 13:00 gilt für 12 bis 13 Uhr
-const sunAt = (s, day, hour) => avg(s.map((m) => m.sun[day * 24 + hour + 1])) ?? 0;
-const okta = (s, day, hour) => { const c = avg(s.map((m) => m.cc[day * 24 + hour])); return c == null ? null : Math.round(c / 12.5); };
+const mix = (s, get) => {
+  const b = s.map((m) => [get(m), m.w]).filter(([v]) => v != null), w = b.reduce((x, [, k]) => x + k, 0);
+  return w ? b.reduce((x, [v, k]) => x + v * k, 0) / w : avg(b.map(([v]) => v));
+};
+const sunAt = (s, day, hour) => mix(s, (m) => m.sun[day * 24 + hour + 1]) ?? 0;
+const okta = (s, day, hour) => { const c = mix(s, (m) => m.cc[day * 24 + hour]); return c == null ? null : Math.round(c / 12.5); };
 // Gemeinsame Einordnung aus Sonnenminuten und Bewölkung, damit alle Anzeigen dasselbe sagen.
 // fog = Nebelobergrenze, ele = Höhe des Ortes: Liegt der Ort klar darüber, stammen die Wolken wohl vom Nebel darunter.
 const SKY = { sun: 'Sonne', mix: 'Sonne und Wolken', veil: 'Sonne durch Schleierwolken', unsure: 'unsicher', grey: 'bewölkt', low: 'kaum Sonne' };
@@ -77,7 +88,7 @@ function skyAt(s, day, hour, fog, ele) {
   if (v < 0.3) return k == null || k >= 6 ? 'grey' : 'low';
   if (k == null || k <= 4) return 'sun';
   if (k <= 6) return 'mix';
-  if ((avg(s.map((m) => m.thick[day * 24 + hour])) ?? 100) < 50) return 'veil';
+  if ((mix(s, (m) => m.thick[day * 24 + hour]) ?? 100) < 50) return 'veil';
   return fog && v >= 0.5 && ele - fog >= 150 ? 'sun' : 'unsure';
 }
 const tempAt = (s, day, hour) => avg(s.map((m) => m.t[day * 24 + hour]));
@@ -91,15 +102,18 @@ async function fetchDrive(start) {
 
 // Sonnenschein als Gitter über die Region, für die Karte
 const GRID = { lat0: 47.0, lat1: 48.0, nLat: 11, lon0: 8.8, lon1: 10.6, nLon: 13 };
+const GRID_MODELS = MODELS.slice(0, 2);
 async function fetchGrid() {
-  const key = berlinNow().date, c = load('grid2');
+  const key = berlinNow().date, c = load('grid3');
   if (c && c.key === key && Date.now() - c.at < 60 * 60e3) return c.data;
   const la = [], lo = [];
   for (let i = 0; i < GRID.nLat; i++) for (let j = 0; j < GRID.nLon; j++) { la.push((GRID.lat1 - (i * (GRID.lat1 - GRID.lat0)) / (GRID.nLat - 1)).toFixed(2)); lo.push((GRID.lon0 + (j * (GRID.lon1 - GRID.lon0)) / (GRID.nLon - 1)).toFixed(2)); }
-  const d = await getJSON(`https://api.open-meteo.com/v1/forecast?timezone=Europe%2FBerlin&forecast_days=${DAYS}&hourly=sunshine_duration,cloud_cover_low,cloud_cover_mid&models=icon_seamless&latitude=${la}&longitude=${lo}`, 2);
-  // Sonnenschein trotz dichter tiefer oder mittlerer Wolken gilt als unsicher und zählt auf der Karte weniger
-  const data = d.map(({ hourly: q }) => q.sunshine_duration.map((v, i) => Math.round(((v || 0) / 36) * (Math.max(q.cloud_cover_low[i - 1] ?? 0, q.cloud_cover_mid[i - 1] ?? 0) >= 80 ? 0.4 : 1))));
-  save('grid2', { key, at: Date.now(), data });
+  const d = await getJSON(`https://api.open-meteo.com/v1/forecast?timezone=Europe%2FBerlin&forecast_days=${DAYS}&hourly=sunshine_duration,cloud_cover_low,cloud_cover_mid&models=${GRID_MODELS}&latitude=${la}&longitude=${lo}`, 2);
+  const data = d.map((q) => {
+    const m = slim(q, q.elevation).slice(0, GRID_MODELS.length);
+    return q.hourly.time.map((_, i) => Math.round((mix(m, (x) => x.sun[i]) ?? 0) * 100));
+  });
+  save('grid3', { key, at: Date.now(), data });
   return data;
 }
 
@@ -329,7 +343,7 @@ function initMap() {
     map.setPaintProperty('water', 'fill-color', '#5fa5d6');
     for (const id of ['landcover_wood', 'landuse_residential', 'park']) if (map.getLayer(id)) map.setPaintProperty(id, 'fill-opacity', 0.25);
     map.addLayer({ id: 'relief', type: 'hillshade', source: 'dem2', paint: { 'hillshade-exaggeration': 0.45, 'hillshade-shadow-color': '#42566e', 'hillshade-highlight-color': '#fff6de', 'hillshade-illumination-direction': 190 } }, sym);
-    map.addLayer({ id: 'fog', type: 'color-relief', source: 'dem2', layout: { visibility: 'none' }, paint: { 'color-relief-opacity': 0.92, 'color-relief-color': fogColor(800) } }, sym);
+    map.addLayer({ id: 'fog', type: 'color-relief', source: 'dem2', layout: { visibility: 'none' }, paint: { 'color-relief-opacity': 1, 'color-relief-color': fogColor(800) } }, sym);
     const gx = (GRID.lon1 - GRID.lon0) / (GRID.nLon - 1) / 2, gy = (GRID.lat1 - GRID.lat0) / (GRID.nLat - 1) / 2, L = GRID.lon0 - gx, R = GRID.lon1 + gx, N = GRID.lat1 + gy, B = GRID.lat0 - gy;
     map.addSource('sun', { type: 'image', url: BLANK, coordinates: [[L, N], [R, N], [R, B], [L, B]] });
     map.addLayer({ id: 'sun', type: 'raster', source: 'sun', layout: { visibility: 'none' }, paint: { 'raster-opacity': 1, 'raster-fade-duration': 0 } }, 'fog');
@@ -410,7 +424,7 @@ function addAlps() {
   });
   map.on('mousemove', (e) => { map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: ids }).length ? 'pointer' : ''; });
 }
-const fogColor = (z) => ['interpolate', ['linear'], ['elevation'], 0, 'rgba(226,232,238,0.96)', z - 90, 'rgba(240,243,246,0.93)', z, 'rgba(255,255,255,0.72)', z + 70, 'rgba(255,255,255,0)'];
+const fogColor = (z) => ['interpolate', ['linear'], ['elevation'], 0, 'rgba(206,213,221,0.5)', z - 90, 'rgba(222,228,234,0.52)', z, 'rgba(238,242,246,0.42)', z + 70, 'rgba(255,255,255,0)'];
 function renderFog() {
   if (!mapReady) return;
   const f = fogTop(S.day, S.hour);
@@ -420,7 +434,7 @@ function renderFog() {
 }
 const BLANK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const cvS = document.createElement('canvas'), cvB = document.createElement('canvas');
-// Wolken weiß, Sonne als warmes Licht. Am Rand läuft die Fläche aus.
+// Wolken grau und durchscheinend, Sonne als warmes Licht. Am Rand läuft die Fläche aus.
 function renderSunLayer() {
   if (!mapReady || !S.grid || !S.wx) return;
   const { nLat, nLon } = GRID, g = cvS.getContext('2d'); cvS.width = nLon; cvS.height = nLat;
@@ -434,7 +448,7 @@ function renderSunLayer() {
     for (const [a, b, u] of known) { const w = Math.exp(-(((a - lat) * 111) ** 2 + ((b - lon) * 75) ** 2) / 225); sum += w * u; wt += w; }
     const v = sum / wt;
     const edge = i === 0 || j === 0 || i === nLat - 1 || j === nLon - 1 ? 0 : 1;
-    const c = [238 + 17 * v, 241 - 44 * v, 245 - 175 * v], a = v < 0.5 ? 0.86 - 1.3 * v : 0.21 + 0.1 * (v - 0.5) * 2;
+    const c = [128 + 127 * v, 139 + 58 * v, 154 - 84 * v], a = v < 0.5 ? 0.5 - 0.58 * v : 0.21 + 0.1 * (v - 0.5) * 2;
     im.data.set([c[0], c[1], c[2], 255 * a * edge], k * 4);
   });
   g.putImageData(im, 0, 0);
